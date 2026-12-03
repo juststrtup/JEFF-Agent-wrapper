@@ -111,6 +111,7 @@ const startupScoreRequestSchema = z.object({
   firstMessageId: z.number().int().positive(),
   lastMessageId: z.number().int().positive(),
   founderMessages: z.array(z.string().min(1).max(12000)).length(3),
+  jeffContext: z.string().max(1200),
   priorScores: startupScoreSchema.shape.scores,
   priorStages: startupScoreSchema.shape.stages,
 });
@@ -162,6 +163,7 @@ app.post('/score', async (req, res) => {
         priorScores: request.priorScores,
         priorStages: request.priorStages,
         founderMessages: request.founderMessages,
+        jeffContext: request.jeffContext,
       }) }],
     }]);
     const output = startupScoreSchema.parse(result.finalOutput);

@@ -57,6 +57,7 @@ class SlotState(Base):
     understood: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     vision: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     last_scored_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    scorer_failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

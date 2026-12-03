@@ -33,6 +33,7 @@ from db.models import (
     TokenUsage,
     UnderstandingHistory,
 )
+from scorer_context import SCORER_FAILURE_LIMIT, next_scorer_failure, shorten_jeff_question
 from understanding import SLOTS, STAGES, WEIGHTS, calculate_understood, calculate_vision
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -361,6 +362,26 @@ def _empty_stages() -> dict[str, bool]:
     return {stage: False for stage in STAGES}
 
 
+async def _jeff_context_for_batch(db: AsyncSession, user_id: str, founders: list[Message]) -> str:
+    context = []
+    for index, founder in enumerate(founders, start=1):
+        result = await db.execute(
+            select(Message.content)
+            .where(
+                Message.user_id == user_id,
+                Message.mode == founder.mode,
+                Message.role == "assistant",
+                Message.id < founder.id,
+            )
+            .order_by(Message.id.desc())
+            .limit(1)
+        )
+        question = shorten_jeff_question(result.scalar_one_or_none() or "")
+        if question:
+            context.append(f"Before founder message {index}: {question}")
+    return "\n".join(context)
+
+
 def _optional_usage_count(value: Any) -> int | None:
     return max(0, int(value)) if value is not None else None
 
@@ -402,6 +423,7 @@ async def _score_pending_founder_messages(user_id: str, mode: str, session_id: s
                     prior_scores.update(json.loads(state.slots_json or "{}"))
                     prior_stages.update(json.loads(state.stages_json or "{}"))
                 batch = founders
+                jeff_context = await _jeff_context_for_batch(db, user_id, batch)
                 batch_mode = batch[0].mode
                 chat_session = await db.get(ChatSession, {"user_id": user_id, "mode": batch_mode})
                 batch_session_id = chat_session.session_id if chat_session else session_id
@@ -418,6 +440,7 @@ async def _score_pending_founder_messages(user_id: str, mode: str, session_id: s
                             "firstMessageId": batch[0].id,
                             "lastMessageId": batch[-1].id,
                             "founderMessages": [message.content for message in batch],
+                            "jeffContext": jeff_context,
                             "priorScores": prior_scores,
                             "priorStages": prior_stages,
                         },
@@ -446,6 +469,7 @@ async def _score_pending_founder_messages(user_id: str, mode: str, session_id: s
                     current.understood = understood
                     current.vision = vision
                     current.last_scored_message_id = batch[-1].id
+                    current.scorer_failure_count = 0
                     current.updated_at = now
                     db.add(UnderstandingHistory(
                         user_id=user_id, mode=batch_mode, understood=understood, vision=vision, created_at=now
@@ -476,14 +500,33 @@ async def _score_pending_founder_messages(user_id: str, mode: str, session_id: s
                     )
                     await db.commit()
             except Exception as exc:
+                async with AsyncSessionLocal() as db:
+                    current = await db.get(SlotState, user_id)
+                    if current is None:
+                        current = SlotState(user_id=user_id, updated_at=utc_now())
+                        db.add(current)
+                    failure_count, skip_batch, attempt = next_scorer_failure(
+                        int(current.scorer_failure_count or 0)
+                    )
+                    current.scorer_failure_count = failure_count
+                    current.updated_at = utc_now()
+                    if skip_batch:
+                        current.last_scored_message_id = batch[-1].id
+                    await db.commit()
+
                 print(json.dumps({
-                    "event": "startup_scorer_persistence_failed",
+                    "event": "startup_scorer_batch_skipped" if skip_batch else "startup_scorer_batch_retry",
                     "user_id": user_id,
-                    "mode": mode,
+                    "mode": batch_mode,
                     "correlation_id": correlation_id,
+                    "first_message_id": batch[0].id,
+                    "last_message_id": batch[-1].id,
+                    "attempt": attempt,
+                    "max_attempts": SCORER_FAILURE_LIMIT,
                     "error": str(exc),
                 }))
-                return
+                if not skip_batch:
+                    return
 
 
 def schedule_startup_scoring(user_id: str, mode: str, session_id: str) -> None:
