@@ -1,12 +1,14 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Float, ForeignKeyConstraint, Index, Integer, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKeyConstraint, Index, Integer, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.database import Base
 
 
 class Session(Base):
+    """The current chat id for one user and mode. Rows are never deleted."""
+
     __tablename__ = "sessions"
 
     user_id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -21,10 +23,12 @@ class Message(Base):
         ForeignKeyConstraint(
             ["user_id", "mode"],
             ["sessions.user_id", "sessions.mode"],
-            ondelete="CASCADE",
+            name="messages_user_id_mode_fkey",
+            ondelete="RESTRICT",
         ),
         Index("ix_messages_user_id_mode_created_at", "user_id", "mode", "created_at"),
         Index("ix_messages_user_id_role_id", "user_id", "role", "id"),
+        Index("ix_messages_user_id_session_id", "user_id", "session_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -33,6 +37,10 @@ class Message(Base):
     role: Mapped[str] = mapped_column(Text, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Chat id the message was sent under. NULL only for rows that predate 0004 with no session row.
+    session_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set by /clear instead of deleting, so a cleared chat stays retrievable by its chat id.
+    archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
 
 class TokenUsage(Base):

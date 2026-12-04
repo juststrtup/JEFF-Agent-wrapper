@@ -20,7 +20,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import CurrentUser, get_current_user
@@ -44,7 +44,11 @@ TOKEN_LIMIT = int(os.getenv("PRO_TOKEN_LIMIT", "150000"))
 TOKEN_WINDOW_SECONDS = int(os.getenv("PRO_TOKEN_WINDOW_SECONDS", "86400"))
 if TOKEN_WINDOW_SECONDS < 1:
     raise ValueError("PRO_TOKEN_WINDOW_SECONDS must be a positive integer")
-SESSION_TTL_SECONDS = 2 * 60 * 60  # 2-hour session expiry
+# How many recent messages of a chat are sent to the model as memory. History is
+# never deleted; this only bounds the prompt so long chats don't drain the token quota.
+CONTEXT_MESSAGE_LIMIT = int(os.getenv("JEFF_CONTEXT_MESSAGES", "20"))
+if CONTEXT_MESSAGE_LIMIT < 1:
+    raise ValueError("JEFF_CONTEXT_MESSAGES must be a positive integer")
 SIDECAR_URL = os.getenv("NODE_SIDECAR_URL", "http://127.0.0.1:3000")
 SCORER_MODEL = os.getenv("JEFF_SCORER_MODEL", "").strip()
 SCORER_BATCH_SIZE = 3
@@ -171,25 +175,43 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def active_mode_messages(
+    db: AsyncSession,
+    user_id: str,
+    mode: str,
+    limit: int | None = None,
+) -> list[Message]:
+    """Messages of the user's current (not cleared) chat in this mode, oldest first.
+
+    With a limit, only the most recent `limit` messages are returned.
+    """
+    query = select(Message).where(
+        Message.user_id == user_id,
+        Message.mode == mode,
+        Message.archived.is_(False),
+    )
+    if limit is None:
+        result = await db.execute(query.order_by(Message.created_at, Message.id))
+        return list(result.scalars())
+    result = await db.execute(
+        query.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit)
+    )
+    return list(reversed(result.scalars().all()))
+
+
 async def get_session_history(
     db: AsyncSession,
     user_id: str,
     mode: str,
     session_id: str,
 ) -> list[Message]:
+    """Point the user's mode at this chat id and return the model's memory for it.
+
+    Nothing is deleted here. Idle time no longer expires a chat; the prompt is
+    bounded by CONTEXT_MESSAGE_LIMIT instead.
+    """
     now = utc_now()
     chat_session = await db.get(ChatSession, {"user_id": user_id, "mode": mode})
-    expired = (
-        chat_session is not None
-        and (now - chat_session.last_active_at).total_seconds() > SESSION_TTL_SECONDS
-    )
-    session_changed = chat_session is not None and chat_session.session_id != session_id
-
-    if expired:
-        await db.delete(chat_session)
-        await db.flush()
-        chat_session = None
-
     if chat_session is None:
         db.add(
             ChatSession(
@@ -200,35 +222,15 @@ async def get_session_history(
             )
         )
     else:
-        if session_changed:
-           chat_session.session_id = session_id
-
+        chat_session.session_id = session_id
         chat_session.last_active_at = now
 
     await db.commit()
-    result = await db.execute(
-        select(Message)
-        .where(Message.user_id == user_id, Message.mode == mode)
-        .order_by(Message.created_at, Message.id)
-    )
-    return list(result.scalars())
+    return await active_mode_messages(db, user_id, mode, CONTEXT_MESSAGE_LIMIT)
 
 
 async def get_active_mode_history(db: AsyncSession, user_id: str, mode: str) -> list[Message]:
-    now = utc_now()
-    chat_session = await db.get(ChatSession, {"user_id": user_id, "mode": mode})
-    if (
-        chat_session is None
-        or (now - chat_session.last_active_at).total_seconds() > SESSION_TTL_SECONDS
-    ):
-        return []
-
-    result = await db.execute(
-        select(Message)
-        .where(Message.user_id == user_id, Message.mode == mode)
-        .order_by(Message.created_at, Message.id)
-    )
-    return list(result.scalars())
+    return await active_mode_messages(db, user_id, mode, CONTEXT_MESSAGE_LIMIT)
 
 
 def messages_as_text(messages: list[Message]) -> str:
@@ -344,10 +346,14 @@ def agent_history_from_session(chat_history: list[Message]) -> list[dict[str, An
 
 
 async def record_chat_messages(
-    db: AsyncSession, user_id: str, mode: str, user_text: str, assistant_text: str
+    db: AsyncSession, user_id: str, mode: str, session_id: str, user_text: str, assistant_text: str
 ) -> tuple[int, int]:
-    founder_message = Message(user_id=user_id, mode=mode, role="user", content=user_text, created_at=utc_now())
-    assistant_message = Message(user_id=user_id, mode=mode, role="assistant", content=assistant_text, created_at=utc_now())
+    founder_message = Message(
+        user_id=user_id, mode=mode, session_id=session_id, role="user", content=user_text, created_at=utc_now()
+    )
+    assistant_message = Message(
+        user_id=user_id, mode=mode, session_id=session_id, role="assistant", content=assistant_text, created_at=utc_now()
+    )
     db.add_all([founder_message, assistant_message])
     await db.flush()
     return founder_message.id, assistant_message.id
@@ -507,25 +513,40 @@ def schedule_startup_scoring(user_id: str, mode: str, session_id: str) -> None:
 
 
 async def get_history_by_session_id(db: AsyncSession, session_id: str, user_id: str | None = None) -> list[Message]:
-    query = select(ChatSession).where(ChatSession.session_id == session_id)
+    """Return the chat a chat id belongs to.
+
+    - A chat id that is still live (the current id for its mode, or one whose
+      messages are not cleared) returns that mode's whole current chat, so a
+      second device or a rotated id still sees the full conversation.
+    - A chat id whose messages were all cleared returns that old chat as it was.
+    - An unknown chat id returns nothing.
+    """
+    pointer_query = select(ChatSession).where(ChatSession.session_id == session_id)
+    tagged_query = select(Message).where(Message.session_id == session_id)
     if user_id:
-        query = query.where(ChatSession.user_id == user_id)
-    result = await db.execute(
-        query.order_by(ChatSession.last_active_at.desc()).limit(1)
+        pointer_query = pointer_query.where(ChatSession.user_id == user_id)
+        tagged_query = tagged_query.where(Message.user_id == user_id)
+
+    pointer = (
+        await db.execute(pointer_query.order_by(ChatSession.last_active_at.desc()).limit(1))
+    ).scalar_one_or_none()
+    tagged = list(
+        (await db.execute(tagged_query.order_by(Message.created_at, Message.id))).scalars()
     )
-    chat_session = result.scalar_one_or_none()
-    if chat_session is None:
+
+    if tagged and all(message.archived for message in tagged):
+        return tagged
+
+    if pointer is not None:
+        owner_user_id, owner_mode = pointer.user_id, pointer.mode
+        pointer.last_active_at = utc_now()
+        await db.commit()
+    elif tagged:
+        owner_user_id, owner_mode = tagged[0].user_id, tagged[0].mode
+    else:
         return []
 
-    chat_session.last_active_at = utc_now()
-    await db.commit()
-
-    messages = await db.execute(
-        select(Message)
-        .where(Message.user_id == chat_session.user_id, Message.mode == chat_session.mode)
-        .order_by(Message.created_at, Message.id)
-    )
-    return list(messages.scalars())
+    return await active_mode_messages(db, owner_user_id, owner_mode)
 
 
 def safe_filename(filename: str, extension: str) -> str:
@@ -806,7 +827,7 @@ async def chat(request: ChatRequest, current_user: CurrentUser = Depends(get_cur
                 founder_message_id = 0
                 async with AsyncSessionLocal() as db:
                     founder_message_id, _ = await record_chat_messages(
-                        db, quota_key, request.mode, request.message, full_response
+                        db, quota_key, request.mode, request.session_id, request.message, full_response
                     )
                     await record_token_usage(db, quota_key, input_tokens, output_tokens, total_tokens)
                     await db.commit()
@@ -915,14 +936,20 @@ async def clear_session(request: Request, current_user: CurrentUser = Depends(ge
     user_id = current_user.user_id or data.get("user_id")
     mode = data.get("mode")
 
-    async with AsyncSessionLocal() as db:
-        await db.execute(
-            delete(ChatSession).where(
-                ChatSession.user_id == user_id,
-                ChatSession.mode == mode,
+    # Archive instead of delete: the chat leaves the founder's screen and Jeff's
+    # memory, but the messages stay in the database and under their old chat id.
+    if user_id and mode:
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                update(Message)
+                .where(
+                    Message.user_id == user_id,
+                    Message.mode == mode,
+                    Message.archived.is_(False),
+                )
+                .values(archived=True)
             )
-        )
-        await db.commit()
+            await db.commit()
 
     return {
         "status": "cleared",

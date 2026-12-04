@@ -18,8 +18,13 @@ if DATABASE_URL is None:
 
 engine = create_async_engine(
     DATABASE_URL,
-    echo=os.getenv("SQL_ECHO", "false").lower() == "true",        
+    echo=os.getenv("SQL_ECHO", "false").lower() == "true",
     future=True,
+    # Neon suspends idle computes and drops their connections. Test each pooled
+    # connection before use and retire it before the server can close it, so a
+    # stale connection never surfaces as "connection is closed" (HTTP 500).
+    pool_pre_ping=True,
+    pool_recycle=int(os.getenv("DB_POOL_RECYCLE_SECONDS", "300")),
 )
 
 AsyncSessionLocal = async_sessionmaker(
