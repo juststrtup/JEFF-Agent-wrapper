@@ -4,7 +4,7 @@ import express from 'express';
 import { z } from 'zod';
 import { AgentInputItem, Runner, withTrace } from '@openai/agents';
 import { guardrailsConfig, runAndApplyGuardrails, jeff, informer, startupScorer, startupScoreSchema, JEFF_MAX_OUTPUT_TOKENS } from './agent';
-import { cacheUsageBreakdown, sumUsageDetail } from './usageMetrics';
+import { agentProviderCostUsd, cacheUsageBreakdown, sumUsageDetail, webSearchCallCount } from './usageMetrics';
 
 dotenv.config();
 dotenv.config({ path: '../.env', override: false });
@@ -65,7 +65,7 @@ function applyModeContext(messages: AgentInputItem[], mode: string) {
     .join('\n');
 }
 
-function usageToWireValue(usage: any, rawResponses: any[], outputCapHit: boolean) {
+function usageToWireValue(usage: any, rawResponses: any[], outputCapHit: boolean, model: string) {
   const inputTokens = usage?.inputTokens ?? usage?.input_tokens ?? 0;
   const outputTokens = usage?.outputTokens ?? usage?.output_tokens ?? 0;
   const rawTotalTokens = rawResponses.reduce((total, response) => {
@@ -79,17 +79,33 @@ function usageToWireValue(usage: any, rawResponses: any[], outputCapHit: boolean
   );
   const inputDetails = usage?.inputTokensDetails;
   const cacheUsage = cacheUsageBreakdown(inputTokens, inputDetails);
-  return {
+  const outputDetails = usage?.outputTokensDetails;
+  const webSearchCalls = webSearchCallCount(rawResponses);
+  const result = {
     requests: usage?.requests ?? 0,
+    model,
     inputTokens,
     cachedInputTokens: cacheUsage.cachedInputTokens,
     cacheWriteTokens: cacheUsage.cacheWriteTokens,
     cacheUsageBreakdownInvalid: cacheUsage.invalid,
+    reasoningTokens: sumUsageDetail(outputDetails, ['reasoning_tokens', 'reasoningTokens']),
+    webSearchCalls,
     outputTokens,
     totalTokens,
     usageAvailable: totalTokens > 0,
     outputCapHit,
+    providerCostUsd: null as number | null,
   };
+  result.providerCostUsd = model === process.env.JEFF_AGENT_MODEL
+    ? agentProviderCostUsd(result, {
+      input: Number(process.env.JEFF_AGENT_INPUT_USD_PER_MILLION),
+      cached: Number(process.env.JEFF_AGENT_CACHED_INPUT_USD_PER_MILLION),
+      cacheWrite: Number(process.env.JEFF_AGENT_CACHE_WRITE_USD_PER_MILLION),
+      output: Number(process.env.JEFF_AGENT_OUTPUT_USD_PER_MILLION),
+      webSearch: Number(process.env.JEFF_AGENT_WEB_SEARCH_USD_PER_1000_CALLS),
+    })
+    : null;
+  return result;
 }
 
 function responseHitOutputLimit(response: any, outputLimit: number): boolean {
@@ -111,6 +127,7 @@ const startupScoreRequestSchema = z.object({
   firstMessageId: z.number().int().positive(),
   lastMessageId: z.number().int().positive(),
   founderMessages: z.array(z.string().min(1).max(12000)).length(3),
+  jeffContext: z.string().max(1200),
   priorScores: startupScoreSchema.shape.scores,
   priorStages: startupScoreSchema.shape.stages,
 });
@@ -162,6 +179,7 @@ app.post('/score', async (req, res) => {
         priorScores: request.priorScores,
         priorStages: request.priorStages,
         founderMessages: request.founderMessages,
+        jeffContext: request.jeffContext,
       }) }],
     }]);
     const output = startupScoreSchema.parse(result.finalOutput);
@@ -226,7 +244,7 @@ app.post('/score', async (req, res) => {
 });
 
 app.post('/chat', async (req, res) => {
-  const { messages, mode, startupContext } = req.body;
+  const { messages, mode, startupContext, correlationId, sessionId } = req.body;
   let usageAvailable = false;
   let activeModel = 'unresolved';
 
@@ -238,6 +256,12 @@ app.post('/chat', async (req, res) => {
   }
   if (startupContext !== undefined && (typeof startupContext !== 'string' || startupContext.length > 2000)) {
     return res.status(422).json({ error: 'invalid startup context' });
+  }
+  if (correlationId !== undefined && (typeof correlationId !== 'string' || correlationId.length > 200)) {
+    return res.status(422).json({ error: 'invalid correlation id' });
+  }
+  if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.length > 200)) {
+    return res.status(422).json({ error: 'invalid session id' });
   }
 
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -292,18 +316,23 @@ app.post('/chat', async (req, res) => {
       const outputCapHit = activeAgent === jeff && streamedRun.rawResponses.some(
         (response: any) => responseHitOutputLimit(response, JEFF_MAX_OUTPUT_TOKENS),
       );
-      const usage = usageToWireValue(streamedRun.state.usage, streamedRun.rawResponses, outputCapHit);
+      const usage = usageToWireValue(streamedRun.state.usage, streamedRun.rawResponses, outputCapHit, activeModel);
       usageAvailable = usage.usageAvailable;
       if (activeAgent === jeff) {
         console.info(JSON.stringify({
           event: 'jeff_response_completed',
-          model: process.env.JEFF_AGENT_MODEL || 'unconfigured',
+          model: activeModel,
+          correlationId,
+          sessionId,
           mode,
           inputTokens: usage.inputTokens,
           cachedInputTokens: usage.cachedInputTokens,
           cacheWriteTokens: usage.cacheWriteTokens,
           cacheUsageBreakdownInvalid: usage.cacheUsageBreakdownInvalid,
           outputTokens: usage.outputTokens,
+          reasoningTokens: usage.reasoningTokens,
+          webSearchCalls: usage.webSearchCalls,
+          providerCostUsd: usage.providerCostUsd,
           totalTokens: usage.totalTokens,
           outputCapTokens: JEFF_MAX_OUTPUT_TOKENS,
           outputCapHit,
@@ -320,7 +349,14 @@ app.post('/chat', async (req, res) => {
     writeEvent(res, { type: 'error', message });
   } finally {
     if (!usageAvailable) {
-      console.warn(JSON.stringify({ event: 'agent_response_usage_missing', model: activeModel, mode }));
+      writeEvent(res, { type: 'usage', usage: {
+        usageAvailable: false,
+        model: activeModel,
+        correlationId,
+        sessionId,
+        webSearchCalls: null,
+      } });
+      console.warn(JSON.stringify({ event: 'agent_response_usage_missing', model: activeModel, mode, correlationId, sessionId }));
     }
     res.end();
   }
