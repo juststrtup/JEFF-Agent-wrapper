@@ -78,3 +78,36 @@ export function cacheUsageBreakdown(inputTokens: unknown, details: unknown): {
   }
   return { cachedInputTokens, cacheWriteTokens, invalid: false };
 }
+
+export function webSearchCallCount(rawResponses: any[]): number {
+  return rawResponses.reduce((count, response) => {
+    const output = response?.providerData?.output;
+    return count + (Array.isArray(output)
+      ? output.filter((item: any) => item?.type === 'web_search_call' && item?.action?.type === 'search').length
+      : 0);
+  }, 0);
+}
+
+export function agentProviderCostUsd(
+  usage: Record<string, unknown>,
+  rates: { input: number; cached: number; cacheWrite: number; output: number; webSearch: number },
+): number | null {
+  const countKeys = ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'webSearchCalls'];
+  if (
+    Object.values(rates).some((rate) => !Number.isFinite(rate) || rate < 0) ||
+    countKeys.some((key) => !Number.isSafeInteger(usage[key]))
+  ) return null;
+
+  const inputTokens = usage.inputTokens as number;
+  const cachedInputTokens = usage.cachedInputTokens as number;
+  const cacheWriteTokens = usage.cacheWriteTokens as number;
+  if (cachedInputTokens + cacheWriteTokens > inputTokens) return null;
+
+  const uncachedInputTokens = inputTokens - cachedInputTokens - cacheWriteTokens;
+  return (
+    uncachedInputTokens * rates.input +
+    cachedInputTokens * rates.cached +
+    cacheWriteTokens * rates.cacheWrite +
+    (usage.outputTokens as number) * rates.output
+  ) / 1_000_000 + (usage.webSearchCalls as number) * rates.webSearch / 1_000;
+}

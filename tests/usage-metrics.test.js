@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { cacheUsageBreakdown } = require('../dist/usageMetrics.js');
+const { agentProviderCostUsd, cacheUsageBreakdown, webSearchCallCount } = require('../dist/usageMetrics.js');
 
 test('uses aggregate cache-write tokens once when the TTL breakdown is also present', () => {
   const result = cacheUsageBreakdown(1090, [{
@@ -38,4 +38,24 @@ test('marks an impossible cache breakdown unavailable instead of reporting it as
   }]);
 
   assert.deepEqual(result, { cachedInputTokens: null, cacheWriteTokens: null, invalid: true });
+});
+
+test('counts Responses API web search call items across model responses', () => {
+  assert.equal(webSearchCallCount([
+    { providerData: { output: [{ type: 'web_search_call', action: { type: 'search' } }, { type: 'message' }] } },
+    { providerData: { output: [{ type: 'web_search_call', action: { type: 'open_page' } }] } },
+    { providerData: { output: [{ type: 'web_search_call', action: { type: 'search' } }] } },
+  ]), 2);
+});
+
+test('calculates token and web search costs, and leaves incomplete usage unavailable', () => {
+  const cost = agentProviderCostUsd({
+    inputTokens: 1_000_000,
+    cachedInputTokens: 200_000,
+    cacheWriteTokens: 100_000,
+    outputTokens: 100_000,
+    webSearchCalls: 2,
+  }, { input: 1, cached: 0.05, cacheWrite: 1.25, output: 5, webSearch: 10 });
+  assert.ok(Math.abs(cost - 1.355) < 1e-9);
+  assert.equal(agentProviderCostUsd({ inputTokens: 10 }, { input: 1, cached: 0.05, cacheWrite: 1.25, output: 5, webSearch: 10 }), null);
 });

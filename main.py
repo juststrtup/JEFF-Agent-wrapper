@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import logging
+import math
 import os
 import re
 import subprocess
@@ -23,9 +25,10 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth import CurrentUser, get_current_user
+from auth import CurrentUser, enforce_mode_access, get_current_user
 from db.database import AsyncSessionLocal
 from db.models import (
+    AgentUsage,
     Message,
     ScorerUsage,
     Session as ChatSession,
@@ -47,6 +50,8 @@ if TOKEN_WINDOW_SECONDS < 1:
     raise ValueError("PRO_TOKEN_WINDOW_SECONDS must be a positive integer")
 SESSION_TTL_SECONDS = 2 * 60 * 60  # 2-hour session expiry
 SIDECAR_URL = os.getenv("NODE_SIDECAR_URL", "http://127.0.0.1:3000")
+JEFF_AGENT_MODEL = os.getenv("JEFF_AGENT_MODEL", "unconfigured").strip()
+logger = logging.getLogger(__name__)
 SCORER_MODEL = os.getenv("JEFF_SCORER_MODEL", "").strip()
 SCORER_BATCH_SIZE = 3
 _scorer_locks: dict[str, asyncio.Lock] = {}
@@ -314,14 +319,41 @@ async def record_token_usage(
     input_tokens: int,
     output_tokens: int,
     total_tokens: int = 0,
+    *,
+    session_id: str | None = None,
+    mode: str | None = None,
+    correlation_id: str | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> None:
     total = max(
         max(0, int(input_tokens or 0)) + max(0, int(output_tokens or 0)),
         max(0, int(total_tokens or 0)),
     )
-    if total <= 0:
-        return
-    db.add(TokenUsage(user_id=key, tokens=total, created_at=utc_now()))
+    usage = usage or {}
+    provider_cost = usage.get("providerCostUsd")
+    if not isinstance(provider_cost, (int, float)) or isinstance(provider_cost, bool) or not math.isfinite(provider_cost):
+        provider_cost = None
+    created_at = utc_now()
+    if total > 0:
+        db.add(TokenUsage(user_id=key, tokens=total, created_at=created_at))
+    db.add(AgentUsage(
+        user_id=key,
+        session_id=session_id,
+        mode=mode,
+        model=usage.get("model") or JEFF_AGENT_MODEL,
+        correlation_id=correlation_id,
+        input_tokens=_optional_usage_count(usage.get("inputTokens")),
+        cached_input_tokens=_optional_usage_count(usage.get("cachedInputTokens")),
+        cache_write_tokens=_optional_usage_count(usage.get("cacheWriteTokens")),
+        reasoning_tokens=_optional_usage_count(usage.get("reasoningTokens")),
+        output_tokens=_optional_usage_count(usage.get("outputTokens")),
+        web_search_calls=_optional_usage_count(usage.get("webSearchCalls")),
+        provider_cost_usd=provider_cost,
+        output_cap_hit=usage.get("outputCapHit") if isinstance(usage.get("outputCapHit"), bool) else None,
+        usage_available=usage.get("usageAvailable") if isinstance(usage.get("usageAvailable"), bool) else False,
+        cache_usage_breakdown_invalid=usage.get("cacheUsageBreakdownInvalid") if isinstance(usage.get("cacheUsageBreakdownInvalid"), bool) else None,
+        created_at=created_at,
+    ))
 
 
 async def quota_headers(db: AsyncSession, session_id: str, key: str) -> dict[str, str]:
@@ -780,6 +812,7 @@ async def chat(request: ChatRequest, current_user: CurrentUser = Depends(get_cur
             status_code=422,
             detail=f"Invalid mode '{request.mode}'. Must be one of: {', '.join(sorted(VALID_MODES))}",
         )
+    enforce_mode_access(current_user, request.mode)
 
     quota_key = quota_key_for(request, current_user)
     async with AsyncSessionLocal() as db:
@@ -809,41 +842,50 @@ async def chat(request: ChatRequest, current_user: CurrentUser = Depends(get_cur
         messages.append({"role": "user", "content": [{"type": "input_text", "text": campaign_context}]})
     messages.append({"role": "user", "content": [{"type": "input_text", "text": request.message}]})
 
-    payload = {"messages": messages, "mode": request.mode, "startupContext": followup_context}
+    correlation_id = str(uuid.uuid4())
+    payload = {
+        "messages": messages,
+        "mode": request.mode,
+        "startupContext": followup_context,
+        "correlationId": correlation_id,
+        "sessionId": request.session_id,
+    }
 
     async def stream_response():
         full_response = ""
         input_tokens = 0
         output_tokens = 0
         total_tokens = 0
+        turn_usage: dict[str, Any] = {}
+        usage_recorded = False
         try:
             async with httpx.AsyncClient(timeout=None) as client:
                 async with client.stream("POST", f"{SIDECAR_URL}/chat", json=payload) as sidecar_response:
                     if sidecar_response.status_code != 200:
                         error_text = await sidecar_response.aread()
                         yield f"Jeff is unavailable right now. Sidecar returned {sidecar_response.status_code}: {error_text.decode(errors='replace')}"
-                        return
+                        turn_usage = {"usageAvailable": False, "model": "unresolved"}
+                    else:
+                        async for line in sidecar_response.aiter_lines():
+                            if not line:
+                                continue
+                            try:
+                                event = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
 
-                    async for line in sidecar_response.aiter_lines():
-                        if not line:
-                            continue
-                        try:
-                            event = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-
-                        event_type = event.get("type")
-                        if event_type == "token":
-                            text = event.get("text", "")
-                            full_response += text
-                            yield text
-                        elif event_type == "usage":
-                            usage = event.get("usage") or {}
-                            input_tokens = int(usage.get("inputTokens") or usage.get("input_tokens") or 0)
-                            output_tokens = int(usage.get("outputTokens") or usage.get("output_tokens") or 0)
-                            total_tokens = int(usage.get("totalTokens") or usage.get("total_tokens") or 0)
-                        elif event_type == "error":
-                            yield event.get("message", "Jeff hit an internal error.")
+                            event_type = event.get("type")
+                            if event_type == "token":
+                                text = event.get("text", "")
+                                full_response += text
+                                yield text
+                            elif event_type == "usage":
+                                turn_usage = event.get("usage") or {}
+                                input_tokens = int(turn_usage.get("inputTokens") or turn_usage.get("input_tokens") or 0)
+                                output_tokens = int(turn_usage.get("outputTokens") or turn_usage.get("output_tokens") or 0)
+                                total_tokens = int(turn_usage.get("totalTokens") or turn_usage.get("total_tokens") or 0)
+                            elif event_type == "error":
+                                yield event.get("message", "Jeff hit an internal error.")
 
             if full_response:
                 founder_message_id = 0
@@ -851,16 +893,37 @@ async def chat(request: ChatRequest, current_user: CurrentUser = Depends(get_cur
                     founder_message_id, _ = await record_chat_messages(
                         db, quota_key, request.mode, request.message, full_response
                     )
-                    await record_token_usage(db, quota_key, input_tokens, output_tokens, total_tokens)
+                    await record_token_usage(
+                        db, quota_key, input_tokens, output_tokens, total_tokens,
+                        session_id=request.session_id, mode=request.mode, correlation_id=correlation_id, usage=turn_usage,
+                    )
                     await db.commit()
+                    usage_recorded = True
                 if founder_message_id:
                     schedule_startup_scoring(quota_key, request.mode, request.session_id)
             else:
                 async with AsyncSessionLocal() as db:
-                    await record_token_usage(db, quota_key, input_tokens, output_tokens, total_tokens)
+                    await record_token_usage(
+                        db, quota_key, input_tokens, output_tokens, total_tokens,
+                        session_id=request.session_id, mode=request.mode, correlation_id=correlation_id, usage=turn_usage,
+                    )
                     await db.commit()
+                    usage_recorded = True
         except Exception as exc:
             yield f"Stream failed: {exc}"
+            if not usage_recorded:
+                try:
+                    async with AsyncSessionLocal() as db:
+                        await record_token_usage(
+                            db, quota_key, 0, 0, 0,
+                            session_id=request.session_id,
+                            mode=request.mode,
+                            correlation_id=correlation_id,
+                            usage={"usageAvailable": False, "model": "unresolved"},
+                        )
+                        await db.commit()
+                except Exception as usage_error:
+                    logger.error("Unable to persist missing-usage event for %s: %s", correlation_id, usage_error)
 
     async with AsyncSessionLocal() as db:
         token_headers = await quota_headers(db, request.session_id, quota_key)
@@ -957,6 +1020,8 @@ async def clear_session(request: Request, current_user: CurrentUser = Depends(ge
     data = await request.json()
     user_id = current_user.user_id or data.get("user_id")
     mode = data.get("mode")
+    if isinstance(mode, str):
+        enforce_mode_access(current_user, mode)
 
     async with AsyncSessionLocal() as db:
         await db.execute(
@@ -978,6 +1043,15 @@ async def clear_session(request: Request, current_user: CurrentUser = Depends(ge
 async def get_history(session_id: str, current_user: CurrentUser = Depends(get_current_user)):
     """Return the conversation history for a session."""
     async with AsyncSessionLocal() as db:
+        if current_user.user_id:
+            result = await db.execute(
+                select(ChatSession.mode)
+                .where(ChatSession.user_id == current_user.user_id, ChatSession.session_id == session_id)
+                .limit(1)
+            )
+            session_mode = result.scalar_one_or_none()
+            if session_mode is not None:
+                enforce_mode_access(current_user, session_mode)
         chat_history = await get_history_by_session_id(db, session_id, current_user.user_id or None)
     messages = []
 
