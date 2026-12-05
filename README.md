@@ -34,7 +34,9 @@ The existing `sessions`, `messages`, and `token_usage` tables store per-mode cha
 - `slot_states`: one row per user for the latest slot scores, vision stages, thinnest slot, and aggregate percentages.
 - `understanding_history`: per-user, per-mode readings used to restore the latest 24 graph points.
 
-Migration `0002_understanding_state` creates the startup-state tables, while migrations `0003_async_scorer_usage` and `0004_scorer_failure_count` add asynchronous scorer accounting and failure checkpoints. Migration `0005_turn_usage_breakdown` adds `agent_usage`, a per-turn internal record keyed by user, session, mode, and correlation ID. It stores model input/output, cached and cache-write tokens, reasoning tokens, web-search calls, cap hits, usage availability, and nullable provider cost. Customer quota remains in `token_usage`; scorer usage remains separate in `scorer_usage`. Group both usage tables by session and mode for the first-week report. Missing usage or cost must be reported as unavailable, not zero. Informer and guardrail provider costs are not currently recorded.
+Migrations `0002_understanding_state` and `0003_async_scorer_usage` create the scoring state, checkpoints, graph history, and internal scorer usage records.
+
+Chat history is never deleted. Each message carries the chat id (`session_id`) it was sent under, `sessions` holds the current chat id per user and mode, and `/clear` sets `messages.archived` instead of deleting. Idle time no longer expires a chat; Jeff's prompt gets the last `JEFF_CONTEXT_MESSAGES` messages (default 20) of the current chat. Migration `0004_keep_chat_history` adds and backfills `session_id`, adds `archived`, and replaces the `ON DELETE CASCADE` foreign key with `ON DELETE RESTRICT`. The database engine uses `pool_pre_ping` and recycles connections after `DB_POOL_RECYCLE_SECONDS` (default 300), because Neon drops connections when its compute suspends. Fixed slot and stage weights and percentage calculations live in `understanding.py`.
 
 ---
 
@@ -218,7 +220,7 @@ Check the applied schema revision in the configured test database:
 ### What's Done
 - **Dual-Process Daemon**: Setup `start.sh` and updated `render.yaml` to ensure both FastAPI and the Express sidecar launch automatically in production.
 - **NDJSON Stream Piping**: Replaced simulated streaming with native `StreamedRunResult` token piping.
-- **Quotas & Memory**: Implemented a rolling 24-hour token limit, 2-hour sliding session TTL, and persistent per-mode session tracking backed by PostgreSQL.
+- **Quotas & Memory**: Implemented a configurable rolling token window (active setting: 24 hours), `/usage`, a live development token chip, persistent per-mode session tracking backed by PostgreSQL.
 - **Export Pipeline**: Server-side Excel (`openpyxl`) and PDF (`reportlab`) file generation are fully active.
 - **Campaign Builder Rename**: Updated the frontend and backend modes from `pitch_deck` to `campaign_builder`.
 - **Database Migrations**: Introduced Alembic for version-controlled schema management and database migrations. 
