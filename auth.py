@@ -71,3 +71,14 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
         raise _unauthorized()
 
     return verify_jwt(token)
+
+
+def enforce_mode_access(current_user: CurrentUser, mode: str) -> None:
+    claims = current_user.claims or {}
+    allowed_modes = claims.get("jeff_allowed_modes")
+    if allowed_modes is None:
+        return
+    if not isinstance(allowed_modes, list) or not all(isinstance(item, str) for item in allowed_modes):
+        raise HTTPException(status_code=403, detail="Jeff mode access is not valid.")
+    if mode not in allowed_modes:
+        raise HTTPException(status_code=403, detail="This Jeff mode requires a Premium membership.")

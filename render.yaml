@@ -37,6 +37,16 @@ services:
         value: medium
       - key: JEFF_MAX_OUTPUT_TOKENS
         value: 1500
+      - key: JEFF_AGENT_INPUT_USD_PER_MILLION
+        value: "1.00"
+      - key: JEFF_AGENT_CACHED_INPUT_USD_PER_MILLION
+        value: "0.05"
+      - key: JEFF_AGENT_CACHE_WRITE_USD_PER_MILLION
+        value: "1.25"
+      - key: JEFF_AGENT_OUTPUT_USD_PER_MILLION
+        value: "5.00"
+      - key: JEFF_AGENT_WEB_SEARCH_USD_PER_1000_CALLS
+        value: "10.00"
       - key: JEFF_SCORER_MODEL
         value: "gpt-6-luna"
       - key: JEFF_SCORER_SYSTEM_PROMPT

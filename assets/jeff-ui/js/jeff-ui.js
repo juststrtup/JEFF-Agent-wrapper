@@ -3,9 +3,12 @@
     (window.location.hostname === 'localhost' && window.location.port === '8080'
       ? 'http://localhost:8012'
       : window.location.origin);
-  let authToken = window.JEFF_JWT || localStorage.getItem('jeff_jwt') || '';
-  const userId = localStorage.getItem('jeff_user_id') || crypto.randomUUID();
-  localStorage.setItem('jeff_user_id', userId);
+  const UI_ASSET_BASE_URL = window.JEFF_UI_ASSET_BASE_URL || '/ui-assets';
+  const STORAGE_PREFIX = window.JEFF_STORAGE_PREFIX || 'jeff';
+  const storageKey = (key) => `${STORAGE_PREFIX}_${key}`;
+  let authToken = window.JEFF_JWT || localStorage.getItem(storageKey('jwt')) || '';
+  const userId = localStorage.getItem(storageKey('user_id')) || crypto.randomUUID();
+  localStorage.setItem(storageKey('user_id'), userId);
 
   const MODES = ['general', 'investor', 'customer', 'business_model', 'campaign_builder', 'financial'];
   const PERSONA_TO_MODE = {
@@ -43,14 +46,14 @@
   };
 
   const savedModeSessions = (() => {
-    try { return JSON.parse(localStorage.getItem('jeff_mode_sessions') || '{}') || {}; }
+    try { return JSON.parse(localStorage.getItem(storageKey('mode_sessions')) || '{}') || {}; }
     catch (_) { return {}; }
   })();
   const modeSessions = { ...savedModeSessions };
   MODES.forEach((mode) => { if (!modeSessions[mode]) modeSessions[mode] = crypto.randomUUID(); });
-  localStorage.setItem('jeff_mode_sessions', JSON.stringify(modeSessions));
+  localStorage.setItem(storageKey('mode_sessions'), JSON.stringify(modeSessions));
   const modeChatCache = Object.fromEntries(MODES.map((mode) => [mode, null]));
-  const savedMode = localStorage.getItem('jeff_active_mode');
+  const savedMode = localStorage.getItem(storageKey('active_mode'));
   let currentMode = MODES.includes(savedMode) ? savedMode : 'general';
   let persona = MODE_TO_PERSONA[currentMode];
   let sessionId = modeSessions[currentMode];
@@ -101,11 +104,11 @@
   const frameImages = Object.fromEntries(Object.keys(frameSets).map((key) => [key, null]));
   const frameLoads = {};
   const sceneUrls = {
-    investor: '/ui-assets/images/scenes/investor-e4e3fc8121.webp',
-    customer: '/ui-assets/images/scenes/customer-b29dc3a280.webp',
-    business: '/ui-assets/images/scenes/business-30d970e38a.webp',
-    campaign: '/ui-assets/images/scenes/campaign-70837fcaa4.webp',
-    financial: '/ui-assets/images/scenes/financial-68d8aa4913.webp',
+    investor: `${UI_ASSET_BASE_URL}/images/scenes/investor-e4e3fc8121.webp`,
+    customer: `${UI_ASSET_BASE_URL}/images/scenes/customer-b29dc3a280.webp`,
+    business: `${UI_ASSET_BASE_URL}/images/scenes/business-30d970e38a.webp`,
+    campaign: `${UI_ASSET_BASE_URL}/images/scenes/campaign-70837fcaa4.webp`,
+    financial: `${UI_ASSET_BASE_URL}/images/scenes/financial-68d8aa4913.webp`,
   };
   const sceneLoads = {};
   const avatarFrameCount = frameSets.investor.length;
@@ -322,7 +325,7 @@
     if (!data.token) throw new Error('Token refresh response did not contain a token.');
     authToken = data.token;
     window.JEFF_JWT = data.token;
-    localStorage.setItem('jeff_jwt', data.token);
+    localStorage.setItem(storageKey('jwt'), data.token);
   }
 
   async function apiFetch(url, options = {}) {
@@ -453,7 +456,7 @@
     modeChatCache[currentMode] = log.innerHTML;
     currentMode = mode;
     sessionId = modeSessions[mode];
-    localStorage.setItem('jeff_active_mode', mode);
+    localStorage.setItem(storageKey('active_mode'), mode);
     updateCampaignControls();
     log.classList.add('fade-out');
     await new Promise((resolve) => setTimeout(resolve, 180));
@@ -567,7 +570,7 @@
       if (returnedSessionId) {
         modeSessions[mode] = returnedSessionId;
         if (mode === currentMode) sessionId = returnedSessionId;
-        localStorage.setItem('jeff_mode_sessions', JSON.stringify(modeSessions));
+        localStorage.setItem(storageKey('mode_sessions'), JSON.stringify(modeSessions));
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -672,7 +675,7 @@
     }
     MODES.forEach((mode) => { modeSessions[mode] = crypto.randomUUID(); modeChatCache[mode] = null; });
     sessionId = modeSessions[currentMode];
-    localStorage.setItem('jeff_mode_sessions', JSON.stringify(modeSessions));
+    localStorage.setItem(storageKey('mode_sessions'), JSON.stringify(modeSessions));
     log.innerHTML = '';
     closeOverlay.classList.add('visible');
     closeOverlay.setAttribute('aria-hidden', 'false');

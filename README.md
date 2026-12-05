@@ -17,13 +17,9 @@ The application uses a **FastAPI Proxy + Node.js Sidecar** design pattern:
 
 ## Model Configuration
 
-Agent model IDs are configured through environment variables. The checked-in Render configuration sets:
+Agent model IDs are configured through environment variables.
 
-- **Jeff**: `JEFF_AGENT_MODEL=gpt-6.1-terra`.
-- **Informer**: `INFORMER_AGENT_MODEL=gpt-4o-mini`.
-- **Guardrails moderation and jailbreak checks**: `gpt-4.1-mini`.
-
-`agent.ts` still falls back to `gpt-3.5-turbo` if either Jeff or Informer model setting is missing. The Jeff agent applies `JEFF_AGENT_REASONING_EFFORT=medium` and `JEFF_MAX_OUTPUT_TOKENS=1500` by default; both values are configurable. Cap hits are identified from provider completion or truncation metadata and logged for Jeff replies. Startup scoring uses `JEFF_SCORER_MODEL`, `JEFF_SCORER_SYSTEM_PROMPT`, and `JEFF_SCORER_REASONING_EFFORT`; keep the prompt value in private runtime configuration. The scorer remains disabled when its model or prompt is unset.
+Render config selects GPT-6.1 Terra at medium effort for Jeff and GPT-6 Luna at low effort for scoring. Jeff’s output limit is 1,500 tokens by default and is configurable with `JEFF_MAX_OUTPUT_TOKENS`; cap hits are recorded from the provider completion state. `agent.ts` retains a legacy `gpt-3.5-turbo` fallback if either Jeff or Informer model settings are missing, so production must keep both model variables configured. Render also configures the GPT-6.1 Terra token and web-search rates used for internal per-turn cost records. These rates follow the [OpenAI API pricing page](https://developers.openai.com/api/docs/pricing) and need updating if the model or price tier changes.
 
 --- 
 
@@ -37,7 +33,6 @@ The existing `sessions`, `messages`, and `token_usage` tables store per-mode cha
 
 - `slot_states`: one row per user for the latest slot scores, vision stages, thinnest slot, and aggregate percentages.
 - `understanding_history`: per-user, per-mode readings used to restore the latest 24 graph points.
-- `scorer_usage`: per-call scorer token details and provider cost, kept outside customer quota accounting.
 
 Migrations `0002_understanding_state` and `0003_async_scorer_usage` create the scoring state, checkpoints, graph history, and internal scorer usage records.
 
@@ -56,9 +51,6 @@ G2 authenticates protected API calls with a signed WordPress JWT.
 Authenticated endpoints:
 
 - `POST /chat`
-- `GET /usage` — current user's used/remaining tokens and next reset time.
-- `GET /quota` — legacy quota response retained for existing clients.
-- `GET /understanding` — current user's startup scores, vision stages, thinnest slot, and latest 24 readings.
 - `POST /clear`
 - `GET /history/{session_id}`
 - `POST /export/xlsx`
@@ -69,7 +61,11 @@ Public endpoints:
 - `GET /`
 - `GET /health`
 
-The active plan uses `PRO_TOKEN_LIMIT=150000` and `PRO_TOKEN_WINDOW_SECONDS=86400`. The window setting defaults to 86,400 seconds (24 hours); the development UI refreshes `/usage` on load and after each completed chat stream.
+Additional authenticated endpoints:
+
+- `GET /usage` — current user’s remaining Jeff tokens and reset time.
+- `GET /understanding` — aggregate scores, slot and stage details, and recent graph readings.
+- `GET /quota` — compatibility endpoint for quota values.
 
 Generate a local test token:
 
@@ -94,15 +90,15 @@ Tool availability depends on the configured model and OpenAI account permissions
 
 ## Frontend Integration
 
-`agent_chat_final.html` is a standalone design and behavior prototype. The production change targets the WordPress frontend served by `[jeff_pro]`; port the interface into that plugin and preserve JWT/API URL injection, silent refresh, authenticated history, and streamed replies. The prototype itself is not a direct replacement for this repository’s `jeff-ui.html`.
+`agent_chat_final.html` is a standalone design and behavior prototype. The V2 test plugin served through `[jeff_pro_v2]` is maintained outside this repository and deployed to WordPress separately from the Render API.
 
-The UI maps six personas to backend modes: `orb` → `general`, `investor`, `customer`, `business` → `business_model`, `campaign` → `campaign_builder`, and `financial`. General uses Jeff’s base instructions and has an independent per-user history. Extract inline images into optimized WebP assets, preload the aurora and active persona, and lazy-load other personas. The first-load target is below 400 KB. The plugin that serves `[jeff_pro]` is maintained outside this repository.
+The UI maps six personas to backend modes: `orb` → `general`, `investor`, `customer`, `business` → `business_model`, `campaign` → `campaign_builder`, and `financial`. General uses Jeff’s base instructions and has an independent per-user history. The V2 plugin handles free-user specialist locks and PMPro `grace`/`grace_period` messaging outside this repository. The wrapper enforces the signed mode allowance for chat, history, and clear requests. The first-load target is below 400 KB. Render deploys the API; WordPress plugin updates are deployed separately.
 
 ## Startup Insights
 
-Startup understanding is shared across a user’s modes and is based only on founder statements. The configured GPT-6 Luna scorer runs asynchronously after every three founder messages and must not delay a Jeff reply. Its instructions are supplied through `JEFF_SCORER_SYSTEM_PROMPT`; if the scorer model or prompt is unset, live scoring is disabled while Jeff replies continue. It carries prior scores forward, can lower scores and vision stages when evidence changes, and leaves prior readings intact on failure.
+Startup understanding is shared across a user’s modes and is based only on founder statements. The GPT-6 Luna scorer runs asynchronously after every 2–3 founder messages and must not delay a Jeff reply. It carries prior scores forward, can lower scores and vision stages when evidence changes, and leaves prior readings intact on failure.
 
-The scorer uses 11 fixed startup slots and the weighted rubric, and the vision metric uses the fixed seven-stage ladder. `slot_states` stores the latest per-user slot and stage state; `understanding_history` stores per-user, per-mode readings for graph history. The authenticated `GET /understanding` endpoint returns the latest state and up to 24 readings. The development UI displays slot scores, the vision ladder, score trends, and the thinnest startup area. Scorer token usage and cost are recorded separately from customer quota usage in `scorer_usage`.
+The scorer uses 11 fixed startup slots and the weighted rubric, and the vision metric uses the fixed seven-stage ladder. `slot_states` stores the latest per-user slot and stage state; `understanding_history` stores per-user, per-mode readings for graph history. Live scoring runs asynchronously after three founder messages, receives preceding Jeff questions as `jeffContext`, and skips a failed batch after three attempts. The authenticated `GET /understanding` endpoint and the V2 sidebar/graphs are implemented. `/chat` also passes the persisted thinnest slot to Jeff as follow-up guidance when scorer state exists.
 
 ---
 
@@ -217,15 +213,6 @@ Check the applied schema revision in the configured test database:
 .venv/bin/alembic current
 ```
 
-#### I. Scorer Usage Metric Checks
-
-Build the sidecar and run the focused cache-usage parser checks:
-
-```bash
-npm run build
-node tests/usage-metrics.test.js
-```
-
 ---
 
 ## Project Status
@@ -242,19 +229,13 @@ node tests/usage-metrics.test.js
 - **JWT Authentication**: Feature-flagged WordPress JWT verification with authenticated user isolation, protected API endpoints, and local JWT generation utility for development.
 - **Campaign Builder**: Added cross-mode context retrieval, uploaded input overrides, Campaign Registration JSON validation, and downloadable JSON export.
 - **Frontend History Restoration**: Added history hydration during Jeff UI initialization, restoring persisted user and assistant messages from PostgreSQL after browser refreshes. Expired JWTs are refreshed and the history request retried when necessary, while new sessions continue to display the mode-specific welcome message.
-- **Startup Insight Foundation**: Added per-user slot state and per-user/per-mode history models, Alembic migration `0002_understanding_state`, and the fixed weighted percentage helpers.
-- **Project 3 Development UI and Offline Scoring**: Ported the new chat prototype into the development `jeff-ui.html`, extracted its avatar and scene assets, and added the General backend mode. Ran the 20 November synthetic conversation set through GPT-6 Luna offline to review cumulative startup-understanding and vision scores before live scorer integration.
-- **Live Startup Understanding**: Added the configured scorer agent and sidecar endpoint. The FastAPI chat path schedules scoring asynchronously after three persisted founder messages; Jeff's reply and customer quota accounting do not wait for or include scorer usage. Successful results update per-user slot/stage state, weighted percentages, the thinnest slot, the latest 24 graph readings, and separate scorer usage records.
-- **Development Stats Sidebar**: Connected `GET /understanding` to the development UI, including slot scores, the vision ladder, the thinnest-area hint, and per-user score-trend graphs. Empty accounts display 0% and “No readings yet.” Jeff receives the saved thinnest-area hint as follow-up context.
+- **Startup Understanding & Vision**: Added persistent founder-only scores and vision stages, asynchronous GPT-6 Luna scoring, shortened `jeffContext`, three-attempt batch skipping, `/understanding`, slot details, vision ladder, and persisted graph history. Jeff receives the persisted thinnest slot as follow-up context when a score exists.
+- **Turn Usage Reporting**: Migration `0005_turn_usage_breakdown` adds per-turn model, session, token/cache breakdown, reasoning, web-search calls, cap-hit state, and nullable provider cost records. Jeff’s cost includes GPT-6.1 Terra token rates and web-search call charges when usage and configured rates are available. Scorer usage remains in `scorer_usage`; missing Jeff usage is recorded with cost unavailable.
+- **V2 Mode Authorization Support**: The wrapper enforces signed mode allowances for chat, history, and clear requests; existing tokens without that claim retain legacy access. The V2 plugin’s free-mode locks and grace banner are maintained and deployed separately to WordPress.
 
-### What's Pending & Known Limitations
-- **Multi-instance coordination**: The scorer currently serializes work per user within one FastAPI process. Add distributed coordination before running multiple FastAPI workers or instances to prevent duplicate scorer calls.
-- **Concurrent quota synchronization**: Future support for transactional locking or equivalent concurrency control to ensure accurate quota enforcement under high concurrent load.
-- **System Prompts**: Jeff, Informer, and scorer instructions are supplied through environment variables (JEFF_SYSTEM_PROMPT, INFORMER_SYSTEM_PROMPT, JEFF_SCORER_SYSTEM_PROMPT) and managed outside this repository.
-- **Jeff Pro UI and Startup Scoring**: The development UI and live async scorer are implemented in this repository; the active WordPress shortcode asset has not been switched. Per-turn cached-input and cache-write counts are logged for Jeff and scorer requests; first-week cache/cost reporting remains pending. Jeff’s 1,500-token cap and cap-hit logging are implemented in the sidecar.
 
 ### Known-Broken
-- None currently identified. Live scoring requires migration `0003_async_scorer_usage` and the scorer model and prompt to be configured in the deployed environment.
+- No known implementation failures are recorded. End-to-end V2 acceptance testing and the seven-day usage report remain pending.
 
 ### What We Tested & How
 - **Health Checks**: Verified that `/health` resolves with both FastAPI and sidecar active.
@@ -264,6 +245,4 @@ node tests/usage-metrics.test.js
 - **Hosted Agent Tools**: Verified automatic hosted tool invocation (e.g., Web Search) using the configured production model.
 - **Session Persistence & History Restoration**: Verified that browser refreshes restore persisted conversation history while maintaining isolated histories for each interaction mode. Also verified that previously persisted conversations remain retrievable after logout/login.
 - **Campaign Builder**: Verified cross-mode context retrieval, uploaded input overrides, Campaign Registration JSON validation, and downloadable `.json` export through the `/export/campaign` endpoint.
-- **Startup Insight Foundation**: The focused weighted-formula tests passed. Alembic applied `0003_async_scorer_usage` to the configured test database. A local health check with the configured sidecar returned `sidecar: ok` on port 8011 because port 8010 was occupied.
-- **Project 3 Development UI and Offline Scoring**: Exercised 20 synthetic founder chat turns across all six modes on ports 8013–8020 and confirmed the chat histories were persisted. GPT-6 Luna scored five cumulative founder-only snapshots for each of four profiles; the weighted percentages use the existing formula helpers. The prompts, replies, per-turn scores, and review are archived in [`testing/archives/nov-20/20-conversations.json`](testing/archives/nov-20/20-conversations.json) and [`testing/archives/nov-20/score-trend-review.md`](testing/archives/nov-20/score-trend-review.md). This offline review does not verify live scorer scheduling, contradiction handling, or repeat-scoring stability.
-- **Live Scoring and Usage Metrics**: Used the Agent Browser with six short founder messages on port 8015. Two asynchronous scorer calls completed, and the sidebar restored two readings after refresh. Corrected scorer cache-write counts stayed within total input tokens; both scorer calls reported zero cached reads. A Terra turn reported cached reads, confirming cache telemetry is available for Jeff. The focused usage-metric checks passed. Scorer provider cost was unavailable in this local run, so this check does not establish average cost per conversation or a representative cache-hit rate.
+- **Startup Insight Foundation**: The focused weighted-formula tests passed. Alembic applied `0002_understanding_state` to the configured test database and reported it as the current revision. A local health check with the configured sidecar returned `sidecar: ok` on port 8011 because port 8010 was occupied.
