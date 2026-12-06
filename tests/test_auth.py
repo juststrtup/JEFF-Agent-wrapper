@@ -9,11 +9,21 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auth import get_current_user, verify_jwt
+from auth import JEFF_ALLOWED_MODES, get_current_user, verify_jwt
 
 
-def token(user_id: str = "123", exp: int | None = None, secret: str = "test-secret", **claims) -> str:
+def token(
+    user_id: str = "123",
+    exp: int | None = None,
+    secret: str = "test-secret",
+    *,
+    allowed_modes: list[str] | None = None,
+    include_mode_claim: bool = True,
+    **claims,
+) -> str:
     payload = {"data": {"user": {"id": user_id}}, "exp": exp or int(time.time()) + 60, **claims}
+    if include_mode_claim:
+        payload["jeff_allowed_modes"] = sorted(JEFF_ALLOWED_MODES) if allowed_modes is None else allowed_modes
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
@@ -23,6 +33,16 @@ async def main() -> None:
 
     assert verify_jwt(token("42")).user_id == "42"
     assert verify_jwt(token("43", aud="ignored", nbf=int(time.time()) + 60)).user_id == "43"
+
+    for invalid_claim_token in (
+        token("42", include_mode_claim=False),
+        token("42", allowed_modes=["general"]),
+    ):
+        try:
+            verify_jwt(invalid_claim_token)
+            raise AssertionError("token without all paid mode claims was accepted")
+        except HTTPException as exc:
+            assert exc.status_code == 403
 
     try:
         verify_jwt(token("42", secret="wrong-secret"))
