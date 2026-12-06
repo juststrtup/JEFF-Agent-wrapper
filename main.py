@@ -25,7 +25,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth import CurrentUser, enforce_mode_access, get_current_user
+from auth import JEFF_ALLOWED_MODES, CurrentUser, enforce_mode_access, get_current_user
 from db.database import AsyncSessionLocal
 from db.models import (
     AgentUsage,
@@ -43,7 +43,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 load_dotenv(os.path.join(os.path.dirname(BASE_DIR), ".env"), override=False)
 
-VALID_MODES = {"general", "investor", "business_model", "customer", "campaign_builder", "financial"}
+VALID_MODES = JEFF_ALLOWED_MODES
 TOKEN_LIMIT = int(os.getenv("PRO_TOKEN_LIMIT", "150000"))
 TOKEN_WINDOW_SECONDS = int(os.getenv("PRO_TOKEN_WINDOW_SECONDS", "86400"))
 if TOKEN_WINDOW_SECONDS < 1:

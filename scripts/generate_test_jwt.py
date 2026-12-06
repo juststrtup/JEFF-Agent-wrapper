@@ -1,8 +1,13 @@
 import os
 import sys
 import time
+from pathlib import Path
 
 import jwt
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from auth import JEFF_ALLOWED_MODES
 
 
 def main() -> None:
@@ -14,6 +19,7 @@ def main() -> None:
     header = {"typ": "JWT", "alg": "HS256"}
     payload = {
         "data": {"user": {"id": user_id}},
+        "jeff_allowed_modes": sorted(JEFF_ALLOWED_MODES),
         "iat": int(time.time()),
         "exp": int(time.time()) + 3600,
     }
