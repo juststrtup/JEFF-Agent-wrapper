@@ -94,7 +94,7 @@ Tool availability depends on the configured model and OpenAI account permissions
 
 `agent_chat_final.html` is a standalone design and behavior prototype. The V2 test plugin served through `[jeff_pro_v2]` is maintained outside this repository and deployed to WordPress separately from the Render API.
 
-The UI maps six personas to backend modes: `orb` → `general`, `investor`, `customer`, `business` → `business_model`, `campaign` → `campaign_builder`, and `financial`. General uses Jeff’s base instructions and has an independent per-user history. Logged-in free users see the Premium upgrade prompt instead of the chat UI; paid and eligible grace-period users receive access to all six modes. The wrapper enforces the signed mode allowance for chat, history, and clear requests. The first-load target is below 400 KB. Render deploys the API; WordPress plugin updates are deployed separately.
+The UI maps six personas to backend modes: `orb` → `general`, `investor`, `customer`, `business` → `business_model`, `campaign` → `campaign_builder`, and `financial`. General uses Jeff’s base instructions and has an independent per-user history. The V2 frontend requests history by mode and adopts the server’s current session ID, allowing the same authenticated account to restore that mode’s active chat on another device. Logged-in free users see the Premium upgrade prompt instead of the chat UI; paid and eligible grace-period users receive access to all six modes. The wrapper enforces the signed mode allowance for chat, history, and clear requests. The first-load target is below 400 KB. Render deploys the API; WordPress plugin updates are deployed separately.
 
 ## Startup Insights
 
@@ -241,7 +241,7 @@ node tests/usage-metrics.test.js
 
 #### J. WordPress V2 Test Page
 
-On the hidden V2 page, verify logged-out users get the login prompt, free members get the Premium upgrade prompt without the chat UI, and paid/grace users receive a signed all-six-mode token. Verify all six modes stream and restore separate histories, and that a token without the complete `jeff_allowed_modes` claim receives HTTP 403 from protected endpoints.
+On the hidden V2 page, verify logged-out users get the login prompt, free members get the Premium upgrade prompt without the chat UI, and paid/grace users receive a signed all-six-mode token. Verify all six modes stream and restore separate histories, including the same account on a second browser/device. After clearing a chat, verify that archived messages do not reappear. A token without the complete `jeff_allowed_modes` claim should receive HTTP 403 from protected endpoints.
 
 ---
 
@@ -258,7 +258,7 @@ On the hidden V2 page, verify logged-out users get the login prompt, free member
 - **Persistent Per-Mode Sessions**: Session IDs are persisted per interaction mode in the frontend and synchronized with PostgreSQL, maintaining independent conversation histories for each Jeff mode.
 - **JWT Authentication**: Feature-flagged WordPress JWT verification with authenticated user isolation, protected API endpoints, and local JWT generation utility for development.
 - **Campaign Builder**: Added cross-mode context retrieval, uploaded input overrides, Campaign Registration JSON validation, and downloadable JSON export.
-- **Frontend History Restoration**: Added history hydration during Jeff UI initialization, restoring persisted user and assistant messages from PostgreSQL after browser refreshes. Expired JWTs are refreshed and the history request retried when necessary, while new sessions continue to display the mode-specific welcome message.
+- **Frontend History Restoration**: The wrapper resolves the authenticated user’s current session by mode; V2 adopts the returned session ID so active history can restore across devices. Browser refresh, mode-specific histories, JWT retry, and the mode-specific welcome message for empty sessions remain supported.
 - **Startup Understanding & Vision**: Added persistent founder-only scores and vision stages, asynchronous GPT-6 Luna scoring, shortened `jeffContext`, three-attempt batch skipping, `/understanding`, slot details, vision ladder, and persisted graph history. Jeff receives the persisted thinnest slot as follow-up context when a score exists.
 - **Turn Usage Reporting**: Migration `0005_turn_usage_breakdown` adds per-turn model, session, token/cache breakdown, reasoning, web-search calls, cap-hit state, and nullable provider cost records. Jeff’s cost includes GPT-6.1 Terra token rates and web-search call charges when usage and configured rates are available. Scorer usage remains in `scorer_usage`; missing Jeff usage is recorded with cost unavailable.
 - **V2 Mode Authorization Support**: The wrapper requires a signed, complete all-six-mode claim for authenticated tokens and rejects missing or partial claims. The V2 plugin gates the whole chat behind paid membership and shows an upgrade prompt to free users; it is maintained and deployed separately to WordPress.
@@ -275,8 +275,8 @@ On the hidden V2 page, verify logged-out users get the login prompt, free member
 - **Quota Enforcements**: Validated `429` status responses and header balance deductions.
 - **File Exports**: Checked downloaded `.xlsx` and `.pdf` files locally to ensure columns and styles compile correctly.
 - **Hosted Agent Tools**: Verified automatic hosted tool invocation (e.g., Web Search) using the configured production model.
-- **Session Persistence & History Restoration**: Verified that browser refreshes restore persisted conversation history while maintaining isolated histories for each interaction mode. Also verified that previously persisted conversations remain retrievable after logout/login.
+- **Session Persistence & History Restoration**: Existing checks cover browser refresh, separate mode histories, and retrieval after logout/login. Focused tests cover resolving a mode’s server session for another device and keeping archived messages hidden after clear; run the live device-to-device check on the V2 Test page.
 - **Campaign Builder**: Verified cross-mode context retrieval, uploaded input overrides, Campaign Registration JSON validation, and downloadable `.json` export through the `/export/campaign` endpoint.
 - **Startup Insight Foundation**: The focused weighted-formula tests passed. Alembic applied `0002_understanding_state` to the configured test database and reported it as the current revision. A local health check with the configured sidecar returned `sidecar: ok` on port 8011 because port 8010 was occupied.
-- **Scorer and JWT checks**: All 12 Python unit tests pass, including three-attempt scorer handling, `jeffContext`, all-six-mode authorization, and missing/partial/malformed claim rejection. The JWT authentication script passes.
+- **Scorer, JWT, and history checks**: Python unit tests cover scorer retries/context, all-six-mode authorization, missing/partial/malformed claims, and resolving the current per-mode chat from another device without resurfacing archived history. The JWT authentication script passes.
 - **Build and usage checks**: The TypeScript build, usage-metric tests, PHP syntax check, V2 JavaScript syntax check, Python compilation, and Alembic single-head check passed.

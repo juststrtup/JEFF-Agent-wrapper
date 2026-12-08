@@ -624,6 +624,23 @@ async def get_history_by_session_id(db: AsyncSession, session_id: str, user_id: 
     return await active_mode_messages(db, owner_user_id, owner_mode)
 
 
+async def _resolve_mode_history(
+    db: AsyncSession,
+    user_id: str,
+    mode: str,
+    requested_session_id: str,
+) -> tuple[str, list[Message]]:
+    session = await db.get(ChatSession, {"user_id": user_id, "mode": mode})
+    messages = await active_mode_messages(db, user_id, mode)
+    if not messages:
+        return str(uuid.uuid4()), []
+    if session is None:
+        return requested_session_id, messages
+    session.last_active_at = utc_now()
+    await db.commit()
+    return session.session_id, messages
+
+
 def safe_filename(filename: str, extension: str) -> str:
     base = re.sub(r"[^A-Za-z0-9_.-]+", "-", filename).strip(".-") or "jeff-export"
     if not base.lower().endswith(f".{extension}"):
@@ -1067,19 +1084,33 @@ async def clear_session(request: Request, current_user: CurrentUser = Depends(ge
 
 @app.get("/history/{session_id}")
 @app.get("/history/{session_id}/")
-async def get_history(session_id: str, current_user: CurrentUser = Depends(get_current_user)):
+async def get_history(
+    session_id: str,
+    mode: str | None = None,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     """Return the conversation history for a session."""
+    if mode is not None and mode not in VALID_MODES:
+        raise HTTPException(status_code=422, detail="Invalid mode.")
+
     async with AsyncSessionLocal() as db:
-        if current_user.user_id:
-            result = await db.execute(
-                select(ChatSession.mode)
-                .where(ChatSession.user_id == current_user.user_id, ChatSession.session_id == session_id)
-                .limit(1)
+        if current_user.user_id and mode is not None:
+            enforce_mode_access(current_user, mode)
+            history_session_id, chat_history = await _resolve_mode_history(
+                db, current_user.user_id, mode, session_id
             )
-            session_mode = result.scalar_one_or_none()
-            if session_mode is not None:
-                enforce_mode_access(current_user, session_mode)
-        chat_history = await get_history_by_session_id(db, session_id, current_user.user_id or None)
+        else:
+            history_session_id = session_id
+            if current_user.user_id:
+                result = await db.execute(
+                    select(ChatSession.mode)
+                    .where(ChatSession.user_id == current_user.user_id, ChatSession.session_id == session_id)
+                    .limit(1)
+                )
+                session_mode = result.scalar_one_or_none()
+                if session_mode is not None:
+                    enforce_mode_access(current_user, session_mode)
+            chat_history = await get_history_by_session_id(db, session_id, current_user.user_id or None)
     messages = []
 
     for msg in chat_history:
@@ -1089,7 +1120,7 @@ async def get_history(session_id: str, current_user: CurrentUser = Depends(get_c
             messages.append({"role": "assistant", "content": msg.content})
 
     return {
-        "session_id": session_id,
+        "session_id": history_session_id,
         "message_count": len(messages),
         "messages": messages,
     }
