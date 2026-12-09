@@ -6,6 +6,10 @@ import jwt
 from fastapi import Header, HTTPException
 from jwt import InvalidTokenError
 
+JEFF_ALLOWED_MODES = frozenset({
+    "general", "investor", "customer", "business_model", "campaign_builder", "financial",
+})
+
 
 @dataclass(frozen=True)
 class CurrentUser:
@@ -23,6 +27,10 @@ def _unauthorized() -> HTTPException:
         detail="Invalid or missing authentication token.",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def _mode_claim_required() -> HTTPException:
+    return HTTPException(status_code=403, detail="A valid Jeff mode access claim is required.")
 
 
 def _extract_user_id(claims: dict[str, Any]) -> str | None:
@@ -52,9 +60,20 @@ def verify_jwt(token: str) -> CurrentUser:
     except InvalidTokenError:
         raise _unauthorized()
 
+    if not isinstance(claims, dict):
+        raise _unauthorized()
+
     user_id = _extract_user_id(claims)
     if not user_id:
         raise _unauthorized()
+
+    allowed_modes = claims.get("jeff_allowed_modes")
+    if (
+        not isinstance(allowed_modes, list)
+        or not all(isinstance(mode, str) for mode in allowed_modes)
+        or set(allowed_modes) != JEFF_ALLOWED_MODES
+    ):
+        raise _mode_claim_required()
 
     return CurrentUser(user_id=user_id, claims=claims)
 
@@ -74,11 +93,17 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
 
 
 def enforce_mode_access(current_user: CurrentUser, mode: str) -> None:
-    claims = current_user.claims or {}
-    allowed_modes = claims.get("jeff_allowed_modes")
-    if allowed_modes is None:
+    if current_user.claims is None and not current_user.user_id and not require_auth():
         return
-    if not isinstance(allowed_modes, list) or not all(isinstance(item, str) for item in allowed_modes):
-        raise HTTPException(status_code=403, detail="Jeff mode access is not valid.")
+    claims = current_user.claims
+    if not isinstance(claims, dict):
+        raise _mode_claim_required()
+    allowed_modes = claims.get("jeff_allowed_modes")
+    if (
+        not isinstance(allowed_modes, list)
+        or not all(isinstance(item, str) for item in allowed_modes)
+        or set(allowed_modes) != JEFF_ALLOWED_MODES
+    ):
+        raise _mode_claim_required()
     if mode not in allowed_modes:
         raise HTTPException(status_code=403, detail="This Jeff mode requires a Premium membership.")
