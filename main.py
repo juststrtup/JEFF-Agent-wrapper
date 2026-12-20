@@ -327,11 +327,22 @@ async def record_token_usage(
     correlation_id: str | None = None,
     usage: dict[str, Any] | None = None,
 ) -> None:
+    input_count = max(0, int(input_tokens or 0))
     total = max(
-        max(0, int(input_tokens or 0)) + max(0, int(output_tokens or 0)),
+        input_count + max(0, int(output_tokens or 0)),
         max(0, int(total_tokens or 0)),
     )
     usage = usage or {}
+    cached_input = usage.get("cachedInputTokens")
+    cache_writes = usage.get("cacheWriteTokens")
+    if (
+        type(cached_input) is int and type(cache_writes) is int
+        and cached_input >= 0 and cache_writes >= 0
+        and cached_input + cache_writes <= input_count
+        and usage.get("cacheUsageBreakdownInvalid") is not True
+    ):
+        # Cached reads consume 10% quota, rounded up; provider usage stays raw.
+        total -= cached_input - (cached_input + 9) // 10
     provider_cost = usage.get("providerCostUsd")
     if not isinstance(provider_cost, (int, float)) or isinstance(provider_cost, bool) or not math.isfinite(provider_cost):
         provider_cost = None

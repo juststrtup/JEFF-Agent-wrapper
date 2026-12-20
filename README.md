@@ -12,7 +12,7 @@ The application uses a **FastAPI Proxy + Node.js Sidecar** design pattern:
 1. **Client Request**: The client sends a `POST /chat` request to the FastAPI app (Port 8000).
 2. **FastAPI Layer**: FastAPI verifies the user's rolling 24-hour token quota and loads the conversation history from PostgreSQL using SQLAlchemy Async. It compiles the request and calls the internal Node.js sidecar (Port 3000) over local HTTP. 
 3. **Node.js Sidecar**: The Express sidecar processes the user query using the `@openai/agents` SDK, first passing the prompt through `@openai/guardrails` to check for PII, NSFW, and prompt injection. If guardrails are triggered, it routes the message to the restricted Informer agent; otherwise, it queries the main Jeff agent.
-4. **Streaming Response**: The sidecar streams NDJSON tokens to FastAPI, which forwards the streamed response to the client. Upon completion, the sidecar returns the final token usage statistics to update the quota ledger stored in PostgreSQL. Depending on the deployment platform, proxy buffering may affect how streaming is observed by the client.
+4. **Streaming Response**: The sidecar streams NDJSON tokens to FastAPI, which forwards the streamed response to the client. Upon completion, the sidecar returns the final token usage statistics to update the quota ledger stored in PostgreSQL. Cached input consumes 10% of its token count, rounded up per turn; uncached input, cache writes, and output consume their full counts. Missing or invalid cache details receive no discount. Depending on the deployment platform, proxy buffering may affect how streaming is observed by the client.
 ---
 
 ## Model Configuration
@@ -33,6 +33,8 @@ The existing `sessions`, `messages`, and `token_usage` tables store per-mode cha
 
 - `slot_states`: one row per user for the latest slot scores, vision stages, thinnest slot, and aggregate percentages.
 - `understanding_history`: per-user, per-mode readings used to restore the latest 24 graph points.
+
+`token_usage.tokens` stores the charged quota units; `agent_usage` preserves full provider token counts, cache details, and provider cost for internal reporting. The cached-input discount applies to new turns; existing quota entries retain their original charges. The 150,000-unit limit and rolling 24-hour window remain active, and scorer usage remains outside the customer quota.
 
 Migrations `0002_understanding_state` and `0003_async_scorer_usage` create the scoring state, checkpoints, graph history, and internal scorer usage records. `0004_scorer_failure_count` and `0004_keep_chat_history` are parallel revisions from `0003_async_scorer_usage`; `0005_turn_usage_breakdown` continues the scorer/usage branch, and `0006_merge_heads` merges both branches. `0006_merge_heads` is the single current Alembic head.
 
@@ -81,10 +83,15 @@ When `REQUIRE_AUTH=true`, quota, sessions, and messages are keyed by the authent
 
 ## Agent Capabilities
 
-Jeff is configured with OpenAI hosted tools including:
+Jeff selects OpenAI hosted tools by mode:
 
-- Web Search
-- Code Interpreter
+| Mode | Tools |
+| --- | --- |
+| General | None |
+| Investor, Customer, Campaign Builder | Web Search |
+| Business Model, Financial | Web Search, Code Interpreter |
+
+Each chat request uses a copy of Jeff with the selected tools, preserving its configured prompt, model, effort, and output cap. The legacy `runWorkflow()` path uses the tool-free General agent.
 
 Tool availability depends on the configured model and OpenAI account permissions.
 
@@ -225,7 +232,7 @@ Expected: `0006_merge_heads (head)`.
 
 #### I. Authorization, scorer, and usage checks
 
-Run the focused Python checks, including missing/partial mode-claim rejection, and the JWT test script:
+Run the focused Python checks, including cached-input quota charging and missing/partial mode-claim rejection, and the JWT test script:
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
@@ -237,6 +244,7 @@ Build the sidecar and check cache/token cost parsing:
 ```bash
 npm run build
 node tests/usage-metrics.test.js
+node tests/agent-tools.test.js
 ```
 
 #### J. WordPress V2 Test Page
@@ -260,7 +268,7 @@ On the hidden V2 page, verify logged-out users get the login prompt, free member
 - **Campaign Builder**: Added cross-mode context retrieval, uploaded input overrides, Campaign Registration JSON validation, and downloadable JSON export.
 - **Frontend History Restoration**: The wrapper resolves the authenticated user’s current session by mode; V2 adopts the returned session ID so active history can restore across devices. Browser refresh, mode-specific histories, JWT retry, and the mode-specific welcome message for empty sessions remain supported.
 - **Startup Understanding & Vision**: Added persistent founder-only scores and vision stages, asynchronous GPT-6 Luna scoring, shortened `jeffContext`, three-attempt batch skipping, `/understanding`, slot details, vision ladder, and persisted graph history. Jeff receives the persisted thinnest slot as follow-up context when a score exists.
-- **Turn Usage Reporting**: Migration `0005_turn_usage_breakdown` adds per-turn model, session, token/cache breakdown, reasoning, web-search calls, cap-hit state, and nullable provider cost records. Jeff’s cost includes GPT-6.1 Terra token rates and web-search call charges when usage and configured rates are available. Scorer usage remains in `scorer_usage`; missing Jeff usage is recorded with cost unavailable.
+- **Turn Usage Reporting**: Migration `0005_turn_usage_breakdown` adds per-turn model, session, token/cache breakdown, reasoning, web-search calls, cap-hit state, and nullable provider cost records. Jeff’s cost includes GPT-6.1 Terra token rates and web-search call charges when usage and configured rates are available. Search counts use provider billable counts when available, otherwise search actions from SDK output items, including streamed responses. Scorer usage remains in `scorer_usage`; missing Jeff usage is recorded with cost unavailable.
 - **V2 Mode Authorization Support**: The wrapper requires a signed, complete all-six-mode claim for authenticated tokens and rejects missing or partial claims. The V2 plugin gates the whole chat behind paid membership and shows an upgrade prompt to free users; it is maintained and deployed separately to WordPress.
 
 ### What's Pending & Known Limitations

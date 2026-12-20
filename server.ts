@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { z } from 'zod';
 import { AgentInputItem, Runner, withTrace } from '@openai/agents';
-import { guardrailsConfig, runAndApplyGuardrails, jeff, informer, startupScorer, startupScoreSchema, JEFF_MAX_OUTPUT_TOKENS } from './agent';
+import { guardrailsConfig, runAndApplyGuardrails, jeffForMode, informer, startupScorer, startupScoreSchema, JEFF_MAX_OUTPUT_TOKENS } from './agent';
 import { agentProviderCostUsd, cacheUsageBreakdown, sumUsageDetail, webSearchCallCount } from './usageMetrics';
 
 dotenv.config();
@@ -289,7 +289,7 @@ app.post('/chat', async (req, res) => {
         workflow,
       );
 
-      const activeAgent = hasTripwire ? informer : jeff;
+      const activeAgent = hasTripwire ? informer : jeffForMode(mode);
       activeModel = hasTripwire
         ? process.env.INFORMER_AGENT_MODEL || 'unconfigured'
         : process.env.JEFF_AGENT_MODEL || 'unconfigured';
@@ -313,12 +313,12 @@ app.post('/chat', async (req, res) => {
       }
 
       await streamedRun.completed;
-      const outputCapHit = activeAgent === jeff && streamedRun.rawResponses.some(
+      const outputCapHit = !hasTripwire && streamedRun.rawResponses.some(
         (response: any) => responseHitOutputLimit(response, JEFF_MAX_OUTPUT_TOKENS),
       );
       const usage = usageToWireValue(streamedRun.state.usage, streamedRun.rawResponses, outputCapHit, activeModel);
       usageAvailable = usage.usageAvailable;
-      if (activeAgent === jeff) {
+      if (!hasTripwire) {
         console.info(JSON.stringify({
           event: 'jeff_response_completed',
           model: activeModel,

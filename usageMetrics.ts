@@ -81,9 +81,16 @@ export function cacheUsageBreakdown(inputTokens: unknown, details: unknown): {
 
 export function webSearchCallCount(rawResponses: any[]): number {
   return rawResponses.reduce((count, response) => {
-    const output = response?.providerData?.output;
+    const billableSearches = response?.providerData?.tool_usage?.web_search?.num_requests;
+    if (Number.isSafeInteger(billableSearches) && billableSearches >= 0) return count + billableSearches;
+
+    // Streamed responses keep output on the SDK response, not on providerData.
+    const output = Array.isArray(response?.output) ? response.output : response?.providerData?.output;
     return count + (Array.isArray(output)
-      ? output.filter((item: any) => item?.type === 'web_search_call' && item?.action?.type === 'search').length
+      ? output.filter((item: any) => (
+        item?.type === 'web_search_call' ||
+        (item?.type === 'hosted_tool_call' && item?.name === 'web_search_call')
+      ) && (item?.action ?? item?.providerData?.action)?.type === 'search').length
       : 0);
   }, 0);
 }
