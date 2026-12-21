@@ -188,10 +188,7 @@ export const jeff = new Agent({
   name: "Jeff",
   instructions: process.env.JEFF_SYSTEM_PROMPT || "You are Jeff, a startup co-founder assistant helping founders reason across their venture.",
   model: process.env.JEFF_AGENT_MODEL || "gpt-3.5-turbo",
-  tools: [
-    webSearchPreview,
-    codeInterpreter
-  ],
+  tools: [],
   modelSettings: {
     reasoning: { effort: jeffReasoningEffort },
     maxTokens: JEFF_MAX_OUTPUT_TOKENS,
@@ -199,6 +196,21 @@ export const jeff = new Agent({
     store: true
   }
 });
+
+const jeffToolsByMode: Record<string, typeof jeff.tools> = {
+  general: [],
+  investor: [webSearchPreview],
+  customer: [webSearchPreview],
+  business_model: [webSearchPreview, codeInterpreter],
+  campaign_builder: [webSearchPreview],
+  financial: [webSearchPreview, codeInterpreter],
+};
+
+export function jeffForMode(mode: string) {
+  const tools = jeffToolsByMode[mode];
+  if (!Array.isArray(tools)) throw new Error(`Invalid Jeff mode: ${mode}`);
+  return jeff.clone({ tools: [...tools] });
+}
 
 export const informer = new Agent({
   name: "Informer",
