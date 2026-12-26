@@ -1,0 +1,119 @@
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <filter id="avatarWarp" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
+    <feTurbulence id="turb" type="fractalNoise" baseFrequency="0.02 0.03" numOctaves="2" seed="7" result="n"/>
+    <feDisplacementMap id="disp" in="SourceGraphic" in2="n" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</defs></svg>
+
+<div class="app">
+  <div class="aurora"></div>
+  <div class="aurora-r"></div>
+  <div class="aurora-c"></div>
+  <div class="aurora-b"></div>
+  <div class="aurora-k"></div>
+  <div class="aurora-f"></div>
+  <div class="veil"></div>
+  <div class="flow"></div>
+  <div class="flow-r"></div>
+  <div class="flow-c"></div>
+  <div class="flow-b"></div>
+  <div class="flow-k"></div>
+  <div class="flow-f"></div>
+  <div class="gloss"></div>
+  <div class="gloss-r"></div>
+  <div class="gloss-c"></div>
+  <div class="gloss-b"></div>
+  <div class="gloss-k"></div>
+  <div class="gloss-f"></div>
+  <header>
+    <div class="avatar"><canvas id="av" width="132" height="132"></canvas></div>
+    <div class="who">
+      <h1 id="agentName">Nova</h1>
+      <p><span class="dot"></span><span id="agentRole">general assistant</span></p>
+    </div>
+    <button class="close-ui" id="closeBtn" type="button" aria-label="Close Jeff">×</button>
+  </header>
+
+  <div class="grace-banner" id="graceBanner" role="status" hidden>
+    <span>Your membership payment is in its grace period. Update billing to keep specialist modes available.</span>
+    <a id="graceBillingLink" href="#">Update billing</a>
+  </div>
+
+  <div class="modes" id="modes">
+    <button class="modebtn" id="btnOrb" data-persona="orb" aria-pressed="false">General</button>
+    <button class="modebtn" id="btnInvestor" data-persona="investor">Investor</button>
+    <button class="modebtn" id="btnCustomer" data-persona="customer">Customer</button>
+    <button class="modebtn" id="btnBusiness" data-persona="business">Business Model</button>
+    <button class="modebtn" id="btnCampaign" data-persona="campaign">Campaign Builder</button>
+    <button class="modebtn" id="btnFinancial" data-persona="financial">Financial</button>
+    <div class="tokenchip" id="tokenChip" title="Token budget for this window">
+      <span class="bar"><i id="tokBar"></i></span>
+      <span><span class="num" id="tokLeft">—</span> / <span id="tokLimit">—</span> tokens left</span>
+      <span>&middot; resets <span id="tokReset">--:--</span></span>
+    </div>
+  </div>
+
+  <div class="stats" id="stats">
+    <div class="statsHead" id="statsHead">
+      <span class="lbl">Stats</span>
+      <span class="peek" id="peek">0% understood &middot; 0% vision</span>
+      <span class="chev">&#9660;</span>
+    </div>
+    <div class="drawer">
+      <div class="stat understanding" id="statU">
+        <div class="row" data-stat="u">
+          <span class="k">Startup understood</span>
+          <span class="right"><span class="v" id="uVal">0%</span><span class="chev">&#9660;</span></span>
+        </div>
+        <div class="track"><div class="fill" id="uFill"></div></div>
+        <div class="graph"><div class="inner" id="uGraph"></div></div>
+      </div>
+      <div class="stat vision" id="statV">
+        <div class="row" data-stat="v">
+          <span class="k">Vision accomplished</span>
+          <span class="right"><span class="v" id="vVal">0%</span><span class="chev">&#9660;</span></span>
+        </div>
+        <div class="track"><div class="fill" id="vFill"></div></div>
+        <div class="graph"><div class="inner" id="vGraph"></div></div>
+      </div>
+      <div class="stats-detail">
+        <h3>Startup slots</h3>
+        <div class="slot-list" id="slotList"></div>
+        <div class="thinnest-note" id="thinnestNote">No readings yet</div>
+      </div>
+      <div class="stats-detail">
+        <h3>Vision ladder</h3>
+        <div class="stage-list" id="stageList"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="log" id="log"></div>
+
+  <div class="composer">
+    <button class="campaign-upload-btn" id="campaignUploadBtn" type="button" hidden>Upload Inputs</button>
+    <textarea id="input" rows="1" placeholder="Message…"></textarea>
+    <button class="send" id="send" aria-label="Send">&#9654;</button>
+  </div>
+</div>
+
+<div class="modal-overlay" id="campaignUploadModal" hidden>
+  <div class="upload-modal" role="dialog" aria-modal="true" aria-labelledby="campaignUploadTitle">
+    <h2 id="campaignUploadTitle">Campaign Inputs</h2>
+    <div class="upload-field"><label for="campaignBusinessModel">Business Model</label><textarea id="campaignBusinessModel"></textarea></div>
+    <div class="upload-field"><label for="campaignTargetUsers">Target Users</label><textarea id="campaignTargetUsers"></textarea></div>
+    <div class="upload-field"><label for="campaignDemographics">Demographics</label><textarea id="campaignDemographics"></textarea></div>
+    <div class="upload-field"><label for="campaignFinancialPlan">Financial Plan</label><textarea id="campaignFinancialPlan"></textarea></div>
+    <div class="upload-field"><label for="campaignUploadFile">Optional .md, .txt, or .docx</label><input id="campaignUploadFile" type="file" accept=".md,.txt,.docx"></div>
+    <div class="upload-status" id="campaignUploadStatus"></div>
+    <div class="modal-actions"><button type="button" id="campaignUploadCancel">Cancel</button><button type="button" class="primary" id="campaignUploadSubmit">Submit</button></div>
+  </div>
+</div>
+<div class="close-overlay" id="closeOverlay" aria-hidden="true">
+  <h2>Session Ended</h2><p>Your conversation has been cleared.</p><button type="button" id="reopenBtn">Reopen Jeff</button>
+</div>
+<script id="frames" type="application/json">["/ui-assets/images/avatars/investor/00.webp","/ui-assets/images/avatars/investor/01.webp","/ui-assets/images/avatars/investor/02.webp","/ui-assets/images/avatars/investor/03.webp","/ui-assets/images/avatars/investor/04.webp","/ui-assets/images/avatars/investor/05.webp","/ui-assets/images/avatars/investor/06.webp","/ui-assets/images/avatars/investor/07.webp","/ui-assets/images/avatars/investor/08.webp","/ui-assets/images/avatars/investor/09.webp","/ui-assets/images/avatars/investor/10.webp","/ui-assets/images/avatars/investor/11.webp","/ui-assets/images/avatars/investor/12.webp","/ui-assets/images/avatars/investor/13.webp","/ui-assets/images/avatars/investor/14.webp","/ui-assets/images/avatars/investor/15.webp","/ui-assets/images/avatars/investor/16.webp","/ui-assets/images/avatars/investor/17.webp","/ui-assets/images/avatars/investor/18.webp","/ui-assets/images/avatars/investor/19.webp","/ui-assets/images/avatars/investor/20.webp","/ui-assets/images/avatars/investor/21.webp","/ui-assets/images/avatars/investor/22.webp","/ui-assets/images/avatars/investor/23.webp"]</script>
+<script id="framesC" type="application/json">["/ui-assets/images/avatars/customer/00.webp","/ui-assets/images/avatars/customer/01.webp","/ui-assets/images/avatars/customer/02.webp","/ui-assets/images/avatars/customer/03.webp","/ui-assets/images/avatars/customer/04.webp","/ui-assets/images/avatars/customer/05.webp","/ui-assets/images/avatars/customer/06.webp","/ui-assets/images/avatars/customer/07.webp","/ui-assets/images/avatars/customer/08.webp","/ui-assets/images/avatars/customer/09.webp","/ui-assets/images/avatars/customer/10.webp","/ui-assets/images/avatars/customer/11.webp","/ui-assets/images/avatars/customer/12.webp","/ui-assets/images/avatars/customer/13.webp","/ui-assets/images/avatars/customer/14.webp","/ui-assets/images/avatars/customer/15.webp","/ui-assets/images/avatars/customer/16.webp","/ui-assets/images/avatars/customer/17.webp","/ui-assets/images/avatars/customer/18.webp","/ui-assets/images/avatars/customer/19.webp","/ui-assets/images/avatars/customer/20.webp","/ui-assets/images/avatars/customer/21.webp","/ui-assets/images/avatars/customer/22.webp","/ui-assets/images/avatars/customer/23.webp"]</script>
+<script id="framesB" type="application/json">["/ui-assets/images/avatars/business/00.webp","/ui-assets/images/avatars/business/01.webp","/ui-assets/images/avatars/business/02.webp","/ui-assets/images/avatars/business/03.webp","/ui-assets/images/avatars/business/04.webp","/ui-assets/images/avatars/business/05.webp","/ui-assets/images/avatars/business/06.webp","/ui-assets/images/avatars/business/07.webp","/ui-assets/images/avatars/business/08.webp","/ui-assets/images/avatars/business/09.webp","/ui-assets/images/avatars/business/10.webp","/ui-assets/images/avatars/business/11.webp","/ui-assets/images/avatars/business/12.webp","/ui-assets/images/avatars/business/13.webp","/ui-assets/images/avatars/business/14.webp","/ui-assets/images/avatars/business/15.webp","/ui-assets/images/avatars/business/16.webp","/ui-assets/images/avatars/business/17.webp","/ui-assets/images/avatars/business/18.webp","/ui-assets/images/avatars/business/19.webp","/ui-assets/images/avatars/business/20.webp","/ui-assets/images/avatars/business/21.webp","/ui-assets/images/avatars/business/22.webp","/ui-assets/images/avatars/business/23.webp"]</script>
+<script id="framesK" type="application/json">["/ui-assets/images/avatars/campaign/00.webp","/ui-assets/images/avatars/campaign/01.webp","/ui-assets/images/avatars/campaign/02.webp","/ui-assets/images/avatars/campaign/03.webp","/ui-assets/images/avatars/campaign/04.webp","/ui-assets/images/avatars/campaign/05.webp","/ui-assets/images/avatars/campaign/06.webp","/ui-assets/images/avatars/campaign/07.webp","/ui-assets/images/avatars/campaign/08.webp","/ui-assets/images/avatars/campaign/09.webp","/ui-assets/images/avatars/campaign/10.webp","/ui-assets/images/avatars/campaign/11.webp","/ui-assets/images/avatars/campaign/12.webp","/ui-assets/images/avatars/campaign/13.webp","/ui-assets/images/avatars/campaign/14.webp","/ui-assets/images/avatars/campaign/15.webp","/ui-assets/images/avatars/campaign/16.webp","/ui-assets/images/avatars/campaign/17.webp","/ui-assets/images/avatars/campaign/18.webp","/ui-assets/images/avatars/campaign/19.webp","/ui-assets/images/avatars/campaign/20.webp","/ui-assets/images/avatars/campaign/21.webp","/ui-assets/images/avatars/campaign/22.webp","/ui-assets/images/avatars/campaign/23.webp"]</script>
+<script id="framesF" type="application/json">["/ui-assets/images/avatars/financial/00.webp","/ui-assets/images/avatars/financial/01.webp","/ui-assets/images/avatars/financial/02.webp","/ui-assets/images/avatars/financial/03.webp","/ui-assets/images/avatars/financial/04.webp","/ui-assets/images/avatars/financial/05.webp","/ui-assets/images/avatars/financial/06.webp","/ui-assets/images/avatars/financial/07.webp","/ui-assets/images/avatars/financial/08.webp","/ui-assets/images/avatars/financial/09.webp","/ui-assets/images/avatars/financial/10.webp","/ui-assets/images/avatars/financial/11.webp","/ui-assets/images/avatars/financial/12.webp","/ui-assets/images/avatars/financial/13.webp","/ui-assets/images/avatars/financial/14.webp","/ui-assets/images/avatars/financial/15.webp","/ui-assets/images/avatars/financial/16.webp","/ui-assets/images/avatars/financial/17.webp","/ui-assets/images/avatars/financial/18.webp","/ui-assets/images/avatars/financial/19.webp","/ui-assets/images/avatars/financial/20.webp","/ui-assets/images/avatars/financial/21.webp","/ui-assets/images/avatars/financial/22.webp","/ui-assets/images/avatars/financial/23.webp"]</script>
